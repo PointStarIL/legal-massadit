@@ -14,5 +14,5 @@
     "law-office",
     "windows"
   ],
-  "mcpServers": "./servers/Legal-Connector.mcpb"
+  "mcpServers": "./.mcp.json"
 }

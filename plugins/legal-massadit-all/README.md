@@ -158,3 +158,10 @@ legal-massadit/                  (הפלאגין)
 Legal-Connector.mcpb             (התוסף)
   manifest.json, mcp/legal-mcp.ps1, tools/   שרת ה-MCP המוגבל והכלים
 ```
+
+## התקנה מהמרקטפלייס
+
+```
+/plugin marketplace add morifergan/legal-massadit
+/plugin install legal-massadit-all --marketplace morifergan/legal-massadit
+```
