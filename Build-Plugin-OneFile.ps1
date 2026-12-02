@@ -4,7 +4,7 @@
   Do NOT install it together with the Legal-Connector extension (the tools would be duplicated).
       powershell -NoProfile -File "<...>\db-tools\Build-Plugin-OneFile.ps1" [-Version 1.1.1] [-OutDir <folder>]
 #>
-param([string]$Version = '1.2.0', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb', [string]$AllowCases = '')
+param([string]$Version = '1.3.1', [string]$OutDir = (Join-Path $PSScriptRoot 'dist'), [ValidateSet('DEV','PROD')][string]$Flavor = 'DEV', [string]$DevDb = 'C:\Timin\db-tools\work\MasTmd-acc-cal.mdb', [string]$AllowCases = '')
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot; $src = Join-Path $here 'plugin-src'
 $stage = Join-Path $OutDir '_stage-all'; if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -21,10 +21,14 @@ $pj.name = $pname; $pj.displayName = 'Legal-Massadit-All'; $pj.description = $pj
 [IO.File]::WriteAllText("$plug\.claude-plugin\plugin.json", ($pj | ConvertTo-Json -Depth 5), $utf8)
 # 3) the Legal-Connector extension (.mcpb) packed inside the plugin
 & (Join-Path $here 'Build-Mcpb.ps1') -Version $Version -OutDir $stage -Flavor $Flavor -DevDb $DevDb -AllowCases $AllowCases | Out-Null
-New-Item -ItemType Directory -Force "$plug\servers" | Out-Null
-Copy-Item (Join-Path $stage "Legal-Connector-$Version.mcpb") "$plug\servers\Legal-Connector.mcpb"
+# the connector is unpacked INTO the plugin and started through a standard .mcp.json (a .mcpb path in plugin.json "mcpServers" fails to start: "Executable not found: stdio")
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$tmpx = Join-Path $stage '_mcpb'; [IO.Compression.ZipFile]::ExtractToDirectory((Join-Path $stage "Legal-Connector-$Version.mcpb"), $tmpx)
+foreach ($d in 'mcp', 'tools') { New-Item -ItemType Directory -Force "$plug\$d" | Out-Null; Copy-Item "$tmpx\$d\*" "$plug\$d" -Recurse -Force }
+$mcpJson = '{"mcpServers":{"Legal-Connector":{"command":"powershell","args":["-NoProfile","-ExecutionPolicy","Bypass","-File","${CLAUDE_PLUGIN_ROOT}/mcp/legal-mcp.ps1"]}}}'
+[IO.File]::WriteAllText("$plug\.mcp.json", $mcpJson, $utf8)
 $pj = Get-Content "$plug\.claude-plugin\plugin.json" -Raw -Encoding UTF8 | ConvertFrom-Json
-$pj | Add-Member -NotePropertyName mcpServers -NotePropertyValue './servers/Legal-Connector.mcpb' -Force
+$pj | Add-Member -NotePropertyName mcpServers -NotePropertyValue './.mcp.json' -Force
 [IO.File]::WriteAllText("$plug\.claude-plugin\plugin.json", ($pj | ConvertTo-Json -Depth 5), $utf8)
 # 4) texts: tool names, command name, wording
 $rep = @(
@@ -59,7 +63,7 @@ $base = (Resolve-Path $plug).Path.TrimEnd('\')
 foreach ($f in Get-ChildItem $plug -Recurse -File) { [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile($za, $f.FullName, $f.FullName.Substring($base.Length + 1).Replace('\', '/'), [System.IO.Compression.CompressionLevel]::Optimal) }
 $za.Dispose(); $fs.Dispose()
 $z = [System.IO.Compression.ZipFile]::OpenRead($zip); $names = @($z.Entries | ForEach-Object FullName); $z.Dispose()
-if ($names -notcontains '.claude-plugin/plugin.json' -or $names -notcontains 'servers/Legal-Connector.mcpb') { Write-Host 'BUILD FAILED: zip layout' -ForegroundColor Red; exit 1 }
+if ($names -notcontains '.claude-plugin/plugin.json' -or $names -notcontains 'mcp/legal-mcp.ps1' -or $names -notcontains '.mcp.json') { Write-Host 'BUILD FAILED: zip layout' -ForegroundColor Red; exit 1 }
 Remove-Item $stage -Recurse -Force
 Write-Host "Variant built: $zip ($([math]::Round((Get-Item $zip).Length / 1KB)) KB)" -ForegroundColor Green
 Write-Host "  plugin: $pname v$Version; MCP tools: ${prefix}legal_read ..."
