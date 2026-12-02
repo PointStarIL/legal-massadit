@@ -1,0 +1,20 @@
+name: Tag and release
+on:
+  push:
+    branches: [main]
+    paths: [".claude-plugin/marketplace.json"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create tag and release when the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(jq -r '.plugins[0].version' .claude-plugin/marketplace.json)
+          tag="v$v"
+          if gh release view "$tag" >/dev/null 2>&1; then echo "$tag exists"; exit 0; fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "$v" --generate-notes
