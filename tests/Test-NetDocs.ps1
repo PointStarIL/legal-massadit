@@ -51,8 +51,9 @@ try {
   $plErr = Net 0 '' '' '' $true
   T 'as_plan without a case is an error' ($plErr.err -match 'needs -Case')
   $js = ([regex]::Match($pl.text, '(?m)^\[PLAN-JSON\] (.*)$')).Groups[1].Value
-  $steps = @(); try { $steps = @($js | ConvertFrom-Json) } catch { }
-  T 'as_plan: only Rename / LinkVersion / Move steps, each with an act' ((@($steps | Where-Object { $_.op -notin 'Rename', 'LinkVersion', 'Move' -or -not $_.act }).Count) -eq 0)
+  $steps = @(); try { $steps = @((ConvertFrom-Json $js) | ForEach-Object { $_ }) } catch { }   # the parentheses make Windows PowerShell 5.1 unroll the JSON array
+  $badSteps = @($steps | Where-Object { $_.op -notin 'Rename', 'LinkVersion', 'Move' -or -not $_.act })
+  T 'as_plan: only Rename / LinkVersion / Move steps, each with an act' ($badSteps.Count -eq 0) ("steps: $($steps.Count); bad: " + (($badSteps | ForEach-Object { ConvertTo-Json -InputObject $_ -Compress }) -join ' ; ') + " | json: $js")
   T 'as_plan: no step touches an item flagged NOT IN LEGAL' (@($steps | Where-Object { $_.op -eq 'Rename' -and "$($_.text)" -eq '' }).Count -eq 0)
   T 'a duplicate never gets a suggested title (it gets LinkVersion)' (-not ($all.text -match '(?m)DUPLICATE OF act \d+[^\n]*\n\s+suggested title'))
   $bad = Net 0 '' '' 'bogus'
