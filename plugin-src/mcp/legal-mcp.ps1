@@ -11,7 +11,7 @@ $script:writer = New-Object System.IO.StreamWriter([Console]::OpenStandardOutput
 $root = Split-Path $PSScriptRoot -Parent
 $tool = Join-Path $root 'tools\Invoke-MasTmdWrite.ps1'
 $psExe = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$serverVersion = '1.3.1'
+$serverVersion = '1.4.0'
 $accReadScript  = Join-Path $root 'tools\Invoke-MasTmdAcc.ps1'
 $accWriteScript = Join-Path $root 'tools\Invoke-MasTmdAccWrite.ps1'
 $pending = @{}      # token -> @{ argv; summary; expires; planFile; planHash }
@@ -39,7 +39,7 @@ $argMap = [ordered]@{
   name = @('Name', 'str'); kind = @('Kind', 'str'); text = @('Text', 'str'); new_text = @('NewText', 'str'); date = @('Date', 'str'); start = @('Start', 'str'); end = @('End', 'str')
   amount = @('Amount', 'str'); file = @('File', 'str'); first = @('First', 'str'); last = @('Last', 'str'); phone = @('Phone', 'str')
   fields = @('Fields', 'json'); child = @('Child', 'int'); sql = @('Sql', 'str'); max_rows = @('MaxRows', 'int'); source = @('Source', 'str'); side = @('Side', 'int'); contact_id = @('Contact', 'int')
-  from = @('From', 'str'); to = @('To', 'str'); net_type = @('NetType', 'str')
+  from = @('From', 'str'); to = @('To', 'str'); net_type = @('NetType', 'str'); as_plan = @('AsPlan', 'switch')
   allow_name_change = @('AllowRename', 'switch'); move = @('Move', 'switch'); no_alarm = @('NoAlarm', 'switch'); not_similar = @('NotSimilar', 'switch')
 }
 function Send($obj) { $script:writer.WriteLine((ConvertTo-Json -InputObject $obj -Depth 12 -Compress)) }
@@ -81,6 +81,7 @@ function ArgSchema {
     from = Prop 'string' 'from date yyyy-MM-dd (accounting reports; NetDocs: court date)'
     to = Prop 'string' 'to date yyyy-MM-dd (accounting reports; NetDocs: court date)'
     net_type = Prop 'string' 'NetDocs only: filter by type, comma-separated: decision (includes judgment), judgment, motion, response, pleading, protocol, notice, mail, other'
+    as_plan = Prop 'boolean' 'NetDocs only (with case): also return [PLAN-JSON], a ready array of OrganizeCase steps (Rename for generic/missing titles, LinkVersion for exact duplicates, Move into the pleadings folder). NetDocs writes nothing: show the plan to the user, then pass it to legal_preview action=OrganizeCase'
     status = [ordered]@{ type = 'string'; enum = @('draft', 'produced', 'deleted', 'all'); description = 'AccDocs only: draft, produced, deleted (cancelled by a credit) or all' }
     num = Prop 'integer' 'AccDocs / AccDoc: document number'
     limit = Prop 'integer' 'AccDocs: maximum number of documents'

@@ -55,7 +55,7 @@ param(
   [string]$File, [string]$Amount, [int]$Color,
   [string]$First, [string]$Last, [string]$Phone, [int]$CustomerId, [int]$SueKind,
   [string]$DbOverride, [string]$LegalRoot, [string]$Path, [int]$Flow, [switch]$NotSimilar,
-  [switch]$Test, [switch]$Move, [switch]$NoAlarm, [switch]$Apply, [switch]$AllowRealData
+  [switch]$Test, [switch]$AsPlan, [switch]$Move, [switch]$NoAlarm, [switch]$Apply, [switch]$AllowRealData
 )
 if ([Environment]::Is64BitProcess) {
   $ps32 = Join-Path $env:WINDIR 'SysWOW64\WindowsPowerShell\v1.0\powershell.exe'
@@ -408,12 +408,29 @@ function Do-NetDocs {
     if ($a -and ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count)) {
       $s = $(if ($it.Notes) { $it.Notes } else { $script:NetCats[$cat] + $(if ($judge) { " שניתנה ע״י $judge" } else { '' }) })
       if ($judge -and $s -notmatch [regex]::Escape($judge)) { $s += " – $judge" }
-      $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳').Trim()
+      $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳' -replace 'פסק דין שניתנה', 'פסק דין שניתן').Trim()
       if ($d) { $s += " " + ([datetime]$d).ToString('dd.MM.yyyy') }
       $sugg = $s
     }
-    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg })
+    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg; Net = $it.Net; DupOf = 0 })
   }
+  # 3b. exact duplicates among the court documents of the scope: same size first, then the same MD5 (the hash is computed only when the sizes match)
+  $dupOf = @{}
+  $sized = New-Object System.Collections.ArrayList
+  foreach ($x in @($list | Where-Object { $_.Act -and [int]$_.Act.ActKindID -ne 54 -and "$(Nz $_.Act.DocPath '')" })) {
+    try { $fp = Resolve-DocPath "$($x.Act.DocPath)"; if (FExists $fp) { $len = (Get-Item -LiteralPath $fp -ErrorAction Stop).Length; if ($len -gt 0) { [void]$sized.Add([pscustomobject]@{ X = $x; Path = $fp; Len = $len }) } } } catch { }
+  }
+  foreach ($sg in @($sized | Group-Object Len | Where-Object { $_.Count -gt 1 })) {
+    $byHash = @{}
+    foreach ($m in $sg.Group) { try { $hh = (Get-FileHash -LiteralPath $m.Path -Algorithm MD5).Hash } catch { continue }; if (-not $byHash.ContainsKey($hh)) { $byHash[$hh] = New-Object System.Collections.ArrayList }; [void]$byHash[$hh].Add($m) }
+    foreach ($grp in $byHash.Values) {
+      if (@($grp | ForEach-Object { "$($_.Path)".ToLower() } | Select-Object -Unique).Count -lt 2) { continue }   # two acts pointing at one file are not copies
+      # the original: the act that has a Net record; if both or neither have one, the lower ActID
+      $orig = @($grp | Sort-Object @{ e = { if ($_.X.Net) { 0 } else { 1 } } }, @{ e = { [int]$_.X.Act.ActID } })[0]
+      foreach ($m in $grp) { if ([int]$m.X.Act.ActID -ne [int]$orig.X.Act.ActID -and "$($m.Path)".ToLower() -ne "$($orig.Path)".ToLower()) { $dupOf[[int]$m.X.Act.ActID] = [int]$orig.X.Act.ActID } }
+    }
+  }
+  foreach ($x in $list) { if ($x.Act -and $dupOf.ContainsKey([int]$x.Act.ActID)) { $x.DupOf = $dupOf[[int]$x.Act.ActID]; $x.Flags += "DUPLICATE OF act $($x.DupOf)"; $x.Sugg = '' } }
   Say "Net HaMishpat documents (נט המשפט) | $scopeTxt$(if ($dFrom) { " | from $($dFrom.ToString('yyyy-MM-dd'))" })$(if ($dTo) { " | to $($dTo.ToString('yyyy-MM-dd'))" })$(if ($want.Count) { " | type: $($want -join ',')" })"
   Say 'Source: tblCaseNet (Legal''s Net HaMishpat download: date, description, motion no., judge) + the acts of kind 57 "נט המשפט". Date = court date.'
   Say 'Line: date | type | side (filer; for a decision: whose motion) | judge | motion no. | ActID (folder case) | title in Legal | Net description | flags'
@@ -427,13 +444,36 @@ function Do-NetDocs {
       $where = $(if ($x.Act) { "act $($x.Act.ActID)$(if ([int]$x.Act.CaseID -ne [int]$g.Name) { " (folder case $($x.Act.CaseID))" })" } else { 'no act' })
       Say ("  {0} | {1} | {2} | {3} | {4} | {5} | {6} | {7}{8}" -f $(if ($x.Date) { ([datetime]$x.Date).ToString('yyyy-MM-dd') } else { '----------' }), $script:NetCats[$x.Cat], $side, $x.Judge, $(if ($x.Num -gt 0) { "בקשה $($x.Num)" } else { '' }), $where, $(if ($x.Title) { $x.Title } else { '(none)' }), $x.Notes, $(if ($x.Flags.Count) { ' | [' + ($x.Flags -join '; ') + ']' } else { '' }))
       if ($x.Sugg) { Say "      suggested title: $($x.Sugg)" }
+      if ($x.DupOf) { Say "      exact copy of act $($x.DupOf): suggested LinkVersion act=$($x.Act.ActID) child=$($x.DupOf) (the copy becomes an old version, nothing is deleted)" }
       $shown++
     }
   }
   if ($list.Count -gt $shown) { Say "[MORE] $($list.Count - $shown) item(s) not shown (max_rows $cap): narrow with case / from / to / net_type" }
   $tot = $list | Group-Object Cat
-  Say ("[SUMMARY] {0} item(s){1} | no title {2} | generic title {3} | type check {6} | not in Legal {4} | file missing {5}" -f $list.Count, $(if ($tot) { ' | ' + (($tot | ForEach-Object { "$($script:NetCats[$_.Name]) $($_.Count)" }) -join ', ') } else { '' }), @($list | Where-Object { $_.Flags -contains 'NO TITLE' }).Count, @($list | Where-Object { $_.Flags -contains 'GENERIC TITLE' }).Count, @($list | Where-Object { -not $_.Act }).Count, @($list | Where-Object { $_.Flags -contains 'FILE MISSING' -or $_.Flags -contains 'NO FILE' }).Count, @($list | Where-Object { @($_.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count }).Count)
+  Say ("[SUMMARY] {0} item(s){1} | no title {2} | generic title {3} | type check {6} | not in Legal {4} | file missing {5} | duplicates {7}" -f $list.Count, $(if ($tot) { ' | ' + (($tot | ForEach-Object { "$($script:NetCats[$_.Name]) $($_.Count)" }) -join ', ') } else { '' }), @($list | Where-Object { $_.Flags -contains 'NO TITLE' }).Count, @($list | Where-Object { $_.Flags -contains 'GENERIC TITLE' }).Count, @($list | Where-Object { -not $_.Act }).Count, @($list | Where-Object { $_.Flags -contains 'FILE MISSING' -or $_.Flags -contains 'NO FILE' }).Count, @($list | Where-Object { @($_.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count }).Count, $dupOf.Count)
   if (@($list | Where-Object { $_.Sugg }).Count) { Say '[HINT] acts without a title, with a generic one or with a TYPE CHECK show a suggested title from the Net record (check the PDF before renaming a TYPE CHECK act); rename them with Rename / OrganizeCase (SetKind is not needed: kind 57 is the right kind for court documents).' }
+  if ($dupOf.Count) { Say '[HINT] "DUPLICATE OF act N" = the same file (size and MD5) as another court document: connect the copy with LinkVersion (never delete it), or use as_plan=true for a ready OrganizeCase plan.' }
+  if ($AsPlan) {
+    if (-not $Case) { throw '-AsPlan needs -Case (one case at a time)' }
+    $steps = New-Object System.Collections.ArrayList
+    # client name for the title suffix, as the existing titles write it: "<Pname> <Lname>" (verified on case 22: "נידאל אבו עביד"; the same order as Get-Client)
+    $cust = ''; try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = ("$(Nz $cr[0].Pname '') $(Nz $cr[0].Lname '')").Trim() } } catch { }
+    $pleadFolder = 0; try { $pf = @((Q ("SELECT CaseID,CaseSubject FROM tblCase WHERE SueKind=77 AND CaseID IN ($inList)")).Rows | Where-Object { "$($_.CaseSubject)".Trim() -eq 'כתבי טענות והליכים' }); if ($pf.Count -eq 1) { $pleadFolder = [int]$pf[0].CaseID } } catch { }
+    foreach ($x in ($list | Sort-Object { if ($_.Act) { [int]$_.Act.ActID } else { 0 } })) {
+      if (-not $x.Act) { continue }                                   # NOT IN LEGAL: nothing to write
+      $aid = [int]$x.Act.ActID
+      if ($x.DupOf) { [void]$steps.Add([ordered]@{ op = 'LinkVersion'; act = $aid; child = [int]$x.DupOf }); continue }
+      if (-not $x.Net -or $x.Cat -eq 'other') { continue }            # no Net record / unclassified: no safe title
+      if (@($x.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count -and -not ($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE')) { continue }   # TYPE CHECK needs a look at the PDF
+      if (($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE') -and $x.Sugg) {
+        $t = $x.Sugg; if ($cust -and $t -notmatch [regex]::Escape($cust)) { $t = "$t – $cust" }
+        [void]$steps.Add([ordered]@{ op = 'Rename'; act = $aid; text = $t })
+      }
+      if ($pleadFolder -and [int]$x.Act.CaseID -ne $pleadFolder) { [void]$steps.Add([ordered]@{ op = 'Move'; act = $aid; to = $pleadFolder }) }
+    }
+    Say "[PLAN] $($steps.Count) step(s): pass this array as the plan of legal_preview action=OrganizeCase case=$($ch.Root.CaseID) (show it to the user first; NetDocs itself writes nothing)"
+    Say ('[PLAN-JSON] ' + (ConvertTo-Json -InputObject @($steps) -Compress -Depth 5))
+  }
 }
 function Do-AddEvent {
   if (-not $Case) { throw '-Case required' }; if (-not $Text) { throw '-Text required' }

@@ -33,7 +33,7 @@ Arguments use the MCP names (`case`, `act`, `customer_id`, `fields`, ...); the s
 - `ListKinds` (kinds with a verified template), `ListAllKinds` (the full kinds catalog from the database: id, name, group, colour, what the tool can do with it).
 - `Query sql [max_rows]` - ONE read-only SELECT (default 200 rows, max 1000). Refused: write keywords, password/secret-like columns (list columns instead of `*` on tables that hold secrets, e.g. the users table), functions outside a safe list.
 - `ListStatuses`, `FindStatus text`, `ListStages case` (process-model stages, read only), `ShowPaths`.
-- `NetDocs [case] [from] [to] [net_type]` - court documents received from Net HaMishpat (decisions, judgments, motions, responses, pleadings), classified, with side, judge, motion no., ActID and the acts without a title (see "מסמכי נט המשפט" below).
+- `NetDocs [case] [from] [to] [net_type]` - court documents received from Net HaMishpat (decisions, judgments, motions, responses, pleadings), classified, with side, judge, motion no., ActID and the acts without a title (see "מסמכי נט המשפט" below). Flags `DUPLICATE OF act N` = an exact copy (same size and MD5) of another court document: connect it with `LinkVersion` (act = the copy, child = the original), never delete it. `as_plan=true` (needs `case`) also returns `[PLAN-JSON]`: a ready array of OrganizeCase steps (Rename for generic/missing titles with the client name suffix, LinkVersion for duplicates, Move into the pleadings folder). Order: NetDocs ← show the plan to the user ← approval ← `legal_preview action=OrganizeCase` ← `legal_apply`. NetDocs itself writes nothing.
 - Setup tools: `legal_setup_status`, `legal_list_users`, `legal_setup_apply`.
 
 **Customers (write, preview then apply):**
