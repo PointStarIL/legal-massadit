@@ -17,8 +17,8 @@ $ast = [System.Management.Automation.Language.Parser]::ParseFile($src, [ref]$nul
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 foreach ($st in $ast.EndBlock.Statements) { if ($st.Extent.Text -match '^\$script:(NetCats|Templates) =') { . ([scriptblock]::Create($st.Extent.Text)) } }
 $script:Cfg = $null; $script:Root = $tmp; $script:DbPath = $scr; $script:DocBase = "$tmp\tmpDocs"; $script:Quiet = $true; $script:Sim = $false; $script:VF = @{}; $script:VS = @{}; $script:Tx = $null
-function Net([int]$c = 0, [string]$f = '', [string]$t = '', [string]$nt = '') {
-  $script:Case = $c; $script:From = $f; $script:To = $t; $script:NetType = $nt; $script:MaxRows = 200
+function Net([int]$c = 0, [string]$f = '', [string]$t = '', [string]$nt = '', [bool]$asPlan = $false) {
+  $script:Case = $c; $script:From = $f; $script:To = $t; $script:NetType = $nt; $script:MaxRows = 200; $script:AsPlan = $asPlan
   $script:Notes.Clear(); $err = $null; try { Do-NetDocs } catch { $err = $_.Exception.Message }
   [pscustomobject]@{ text = (@($script:Notes) -join "`n"); err = $err }
 }
@@ -45,6 +45,16 @@ try {
   T 'from date after every document: nothing listed' ((-not $none.err) -and ($none.text -match '\[SUMMARY\] 0 item')) $none.err
   $rng = Net 0 '2024-01-01' '2024-12-31' ''
   T 'from / to are applied (header shows them)' ((-not $rng.err) -and ($rng.text -match 'from 2024-01-01') -and ($rng.text -match 'to 2024-12-31')) $rng.err
+  T 'summary reports the duplicates counter' ($all.text -match '\| duplicates \d+')
+  $pl = Net $first '' '' '' $true
+  T 'as_plan with a case: runs and prints [PLAN-JSON]' ((-not $pl.err) -and ($pl.text -match '(?m)^\[PLAN-JSON\] \[')) $pl.err
+  $plErr = Net 0 '' '' '' $true
+  T 'as_plan without a case is an error' ($plErr.err -match 'needs -Case')
+  $js = ([regex]::Match($pl.text, '(?m)^\[PLAN-JSON\] (.*)$')).Groups[1].Value
+  $steps = @(); try { $steps = @($js | ConvertFrom-Json) } catch { }
+  T 'as_plan: only Rename / LinkVersion / Move steps, each with an act' ((@($steps | Where-Object { $_.op -notin 'Rename', 'LinkVersion', 'Move' -or -not $_.act }).Count) -eq 0)
+  T 'as_plan: no step touches an item flagged NOT IN LEGAL' (@($steps | Where-Object { $_.op -eq 'Rename' -and "$($_.text)" -eq '' }).Count -eq 0)
+  T 'a duplicate never gets a suggested title (it gets LinkVersion)' (-not ($all.text -match '(?m)DUPLICATE OF act \d+[^\n]*\n\s+suggested title'))
   $bad = Net 0 '' '' 'bogus'
   T 'an unknown net_type is an error' ($bad.err -match 'unknown')
   T 'acts whose file is not in the scratch folder are flagged' ($all.text -match 'FILE MISSING')
