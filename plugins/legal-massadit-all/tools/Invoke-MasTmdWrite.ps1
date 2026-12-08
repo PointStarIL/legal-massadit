@@ -331,6 +331,10 @@ function Get-NetScope($id) {
   }
   @($ids)
 }
+function Get-FileMd5([string]$p) {   # .NET only (no Get-FileHash): works even when the PowerShell utility module is not loaded
+  $md5 = [Security.Cryptography.MD5]::Create(); $fs = $null
+  try { $fs = [IO.File]::Open($p, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite); [BitConverter]::ToString($md5.ComputeHash($fs)) } finally { if ($fs) { $fs.Dispose() }; $md5.Dispose() }
+}
 function Do-NetDocs {
   $dFrom = $null; $dTo = $null   # (PowerShell names are case-insensitive: $from would be the -From parameter itself)
   if ($From) { $dFrom = ParseDate $From }; if ($To) { $dTo = ParseDate $To }
@@ -404,25 +408,26 @@ function Do-NetDocs {
       if ($it.Net -and $it.Status -lt 0) { $flags += 'cancelled/inactive in Net' }
       if (-not $it.Net) { $flags += 'no Net record (kind 57 only)' }
     }
-    $sugg = ''
-    if ($a -and ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count)) {
+    $sugg = ''; $cand = ''   # $cand = the title the Net record suggests (also for acts with a title: used to repair a cut or doubled title)
+    if ($a) {
       $s = $(if ($it.Notes) { $it.Notes } else { $script:NetCats[$cat] + $(if ($judge) { " שניתנה ע״י $judge" } else { '' }) })
       if ($judge -and $s -notmatch [regex]::Escape($judge)) { $s += " – $judge" }
       $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳' -replace 'פסק דין שניתנה', 'פסק דין שניתן').Trim()
       if ($d) { $s += " " + ([datetime]$d).ToString('dd.MM.yyyy') }
-      $sugg = $s
+      $cand = $s
+      if ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count) { $sugg = $s }
     }
-    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg; Net = $it.Net; DupOf = 0 })
+    [void]$list.Add([pscustomobject]@{ Root = $it.Root; Date = $d; Cat = $cat; Side = $side; Judge = $judge; Num = $it.Num; Act = $a; Title = $title; Notes = $it.Notes; Flags = $flags; Sugg = $sugg; Cand = $cand; Net = $it.Net; DupOf = 0 })
   }
   # 3b. exact duplicates among the court documents of the scope: same size first, then the same MD5 (the hash is computed only when the sizes match)
-  $dupOf = @{}
+  $dupOf = @{}; $dupErr = New-Object System.Collections.ArrayList
   $sized = New-Object System.Collections.ArrayList
   foreach ($x in @($list | Where-Object { $_.Act -and [int]$_.Act.ActKindID -ne 54 -and "$(Nz $_.Act.DocPath '')" })) {
-    try { $fp = Resolve-DocPath "$($x.Act.DocPath)"; if (FExists $fp) { $len = (Get-Item -LiteralPath $fp -ErrorAction Stop).Length; if ($len -gt 0) { [void]$sized.Add([pscustomobject]@{ X = $x; Path = $fp; Len = $len }) } } } catch { }
+    try { $fp = Resolve-DocPath "$($x.Act.DocPath)"; if (FExists $fp) { $len = ([IO.FileInfo]$fp).Length; if ($len -gt 0) { [void]$sized.Add([pscustomobject]@{ X = $x; Path = $fp; Len = $len }) } } } catch { [void]$dupErr.Add("act $($x.Act.ActID): $($_.Exception.Message)") }
   }
   foreach ($sg in @($sized | Group-Object Len | Where-Object { $_.Count -gt 1 })) {
     $byHash = @{}
-    foreach ($m in $sg.Group) { try { $hh = (Get-FileHash -LiteralPath $m.Path -Algorithm MD5).Hash } catch { continue }; if (-not $byHash.ContainsKey($hh)) { $byHash[$hh] = New-Object System.Collections.ArrayList }; [void]$byHash[$hh].Add($m) }
+    foreach ($m in $sg.Group) { try { $hh = Get-FileMd5 $m.Path } catch { [void]$dupErr.Add("act $($m.X.Act.ActID): $($_.Exception.Message)"); continue }; if (-not $byHash.ContainsKey($hh)) { $byHash[$hh] = New-Object System.Collections.ArrayList }; [void]$byHash[$hh].Add($m) }
     foreach ($grp in $byHash.Values) {
       if (@($grp | ForEach-Object { "$($_.Path)".ToLower() } | Select-Object -Unique).Count -lt 2) { continue }   # two acts pointing at one file are not copies
       # the original: the act that has a Net record; if both or neither have one, the lower ActID
@@ -452,12 +457,19 @@ function Do-NetDocs {
   $tot = $list | Group-Object Cat
   Say ("[SUMMARY] {0} item(s){1} | no title {2} | generic title {3} | type check {6} | not in Legal {4} | file missing {5} | duplicates {7}" -f $list.Count, $(if ($tot) { ' | ' + (($tot | ForEach-Object { "$($script:NetCats[$_.Name]) $($_.Count)" }) -join ', ') } else { '' }), @($list | Where-Object { $_.Flags -contains 'NO TITLE' }).Count, @($list | Where-Object { $_.Flags -contains 'GENERIC TITLE' }).Count, @($list | Where-Object { -not $_.Act }).Count, @($list | Where-Object { $_.Flags -contains 'FILE MISSING' -or $_.Flags -contains 'NO FILE' }).Count, @($list | Where-Object { @($_.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count }).Count, $dupOf.Count)
   if (@($list | Where-Object { $_.Sugg }).Count) { Say '[HINT] acts without a title, with a generic one or with a TYPE CHECK show a suggested title from the Net record (check the PDF before renaming a TYPE CHECK act); rename them with Rename / OrganizeCase (SetKind is not needed: kind 57 is the right kind for court documents).' }
+  if ($dupErr.Count) { Say "[NOTE] the duplicate check could not read $($dupErr.Count) file(s); first error: $($dupErr[0])" }
   if ($dupOf.Count) { Say '[HINT] "DUPLICATE OF act N" = the same file (size and MD5) as another court document: connect the copy with LinkVersion (never delete it), or use as_plan=true for a ready OrganizeCase plan.' }
   if ($AsPlan) {
     if (-not $Case) { throw '-AsPlan needs -Case (one case at a time)' }
     $steps = New-Object System.Collections.ArrayList
-    # client name for the title suffix, as the existing titles write it: "<Pname> <Lname>" (verified on case 22: "נידאל אבו עביד"; the same order as Get-Client)
-    $cust = ''; try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = ("$(Nz $cr[0].Pname '') $(Nz $cr[0].Lname '')").Trim() } } catch { }
+    # client name for the title suffix: the one the case's EXISTING titles already end with ("<text> – <name>"; the name order differs between cases, so it is read from the titles),
+    # falling back to "<Pname> <Lname>" when fewer than two titles agree
+    $suf = @{}
+    foreach ($x in $list) { if ($x.Act -and "$($x.Title)") { $mm = [regex]::Match("$($x.Title)", '\s[–-]\s([^–]+?)\s*$'); if ($mm.Success) { $k = ($mm.Groups[1].Value -replace '\s{2,}', ' ').Trim(); if ($k.Length -ge 3 -and $k -notmatch '\d{1,2}[./-]\d{1,2}[./-]\d{2,4}') { $suf[$k] = 1 + [int]$suf[$k] } } } }
+    $cust = ''; $best = @($suf.GetEnumerator() | Sort-Object { $_.Value } -Descending | Select-Object -First 1)
+    if ($best.Count -and [int]$best[0].Value -ge 2) { $cust = "$($best[0].Key)" }
+    else { try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = (("$(Nz $cr[0].Pname '') $(Nz $cr[0].Lname '')") -replace '\s{2,}', ' ').Trim() } } catch { } }
+    $w = @($cust -split '\s+' | Where-Object { $_ }); [array]::Reverse($w); $custRev = $w -join ' '
     $pleadFolder = 0; try { $pf = @((Q ("SELECT CaseID,CaseSubject FROM tblCase WHERE SueKind=77 AND CaseID IN ($inList)")).Rows | Where-Object { "$($_.CaseSubject)".Trim() -eq 'כתבי טענות והליכים' }); if ($pf.Count -eq 1) { $pleadFolder = [int]$pf[0].CaseID } } catch { }
     foreach ($x in ($list | Sort-Object { if ($_.Act) { [int]$_.Act.ActID } else { 0 } })) {
       if (-not $x.Act) { continue }                                   # NOT IN LEGAL: nothing to write
@@ -465,8 +477,27 @@ function Do-NetDocs {
       if ($x.DupOf) { [void]$steps.Add([ordered]@{ op = 'LinkVersion'; act = $aid; child = [int]$x.DupOf }); continue }
       if (-not $x.Net -or $x.Cat -eq 'other') { continue }            # no Net record / unclassified: no safe title
       if (@($x.Flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count -and -not ($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE')) { continue }   # TYPE CHECK needs a look at the PDF
-      if (($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE') -and $x.Sugg) {
-        $t = $x.Sugg; if ($cust -and $t -notmatch [regex]::Escape($cust)) { $t = "$t – $cust" }
+      $base = ''
+      if (($x.Flags -contains 'NO TITLE' -or $x.Flags -contains 'GENERIC TITLE') -and $x.Sugg) { $base = "$($x.Sugg)" }
+      elseif ($cust -and $x.Cand -and "$($x.Title)") {
+        # repair a title Legal cut at 99 characters (the client suffix is lost) or one that carries the client name twice
+        $ttl = "$($x.Title)"; $twice = ([regex]::Matches($ttl, [regex]::Escape($cust))).Count -ge 2
+        if (($ttl.Length -ge 90 -and -not $ttl.EndsWith($cust)) -or $twice) { $base = "$($x.Cand)" }
+      }
+      if ($base) {
+        $t = $base
+        if ($cust) {   # the Net text may already carry the client name (either order): remove it, then add the suffix once
+          foreach ($nm in @($cust, $custRev)) { if ($nm) { $t = $t -replace [regex]::Escape($nm), '' } }
+          $t = ($t -replace '\s*[–-]\s*[–-]\s*', ' – ' -replace '\s*[–-]\s*$', '' -replace '\s{2,}', ' ').Trim()
+          # Legal keeps 99 characters of a title: shorten the description (the part before the first " – "), never the client suffix
+          $tail = " – $cust"; $limit = 99 - $tail.Length
+          if ($t.Length -gt $limit) {
+            $i = $t.IndexOf(' – ')
+            if ($i -gt 0) { $head = $t.Substring(0, $i); $rest = $t.Substring($i); $room = $limit - $rest.Length; if ($room -ge 20) { $head = $head.Substring(0, [math]::Min($head.Length, $room)); $head = ($head -replace '\s+\S*$', '').Trim(); $t = $head + $rest } }
+            if ($t.Length -gt $limit) { $t = $t.Substring(0, $limit).Trim() }
+          }
+          $t = "$t$tail"
+        } else { $t = ($t -replace '\s{2,}', ' ').Trim() }
         [void]$steps.Add([ordered]@{ op = 'Rename'; act = $aid; text = $t })
       }
       if ($pleadFolder -and [int]$x.Act.CaseID -ne $pleadFolder) { [void]$steps.Add([ordered]@{ op = 'Move'; act = $aid; to = $pleadFolder }) }
