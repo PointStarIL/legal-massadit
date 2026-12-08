@@ -408,7 +408,7 @@ function Do-NetDocs {
     if ($a -and ($flags -contains 'NO TITLE' -or $flags -contains 'GENERIC TITLE' -or @($flags | Where-Object { "$_" -like 'TYPE CHECK*' }).Count)) {
       $s = $(if ($it.Notes) { $it.Notes } else { $script:NetCats[$cat] + $(if ($judge) { " שניתנה ע״י $judge" } else { '' }) })
       if ($judge -and $s -notmatch [regex]::Escape($judge)) { $s += " – $judge" }
-      $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳').Trim()
+      $s = ($s -replace "ע'י", 'ע״י' -replace "'", '׳' -replace 'פסק דין שניתנה', 'פסק דין שניתן').Trim()
       if ($d) { $s += " " + ([datetime]$d).ToString('dd.MM.yyyy') }
       $sugg = $s
     }
@@ -456,8 +456,8 @@ function Do-NetDocs {
   if ($AsPlan) {
     if (-not $Case) { throw '-AsPlan needs -Case (one case at a time)' }
     $steps = New-Object System.Collections.ArrayList
-    # client name for the title suffix, as the existing titles write it: "<Lname> <Pname>" (check the order on one more case before relying on it)
-    $cust = ''; try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = ("$(Nz $cr[0].Lname '') $(Nz $cr[0].Pname '')").Trim() } } catch { }
+    # client name for the title suffix, as the existing titles write it: "<Pname> <Lname>" (verified on case 22: "נידאל אבו עביד"; the same order as Get-Client)
+    $cust = ''; try { $cr = (Q "SELECT Pname,Lname FROM tblCustomer WHERE CustomerID=$($ch.Root.CustomerID)").Rows; if ($cr.Count) { $cust = ("$(Nz $cr[0].Pname '') $(Nz $cr[0].Lname '')").Trim() } } catch { }
     $pleadFolder = 0; try { $pf = @((Q ("SELECT CaseID,CaseSubject FROM tblCase WHERE SueKind=77 AND CaseID IN ($inList)")).Rows | Where-Object { "$($_.CaseSubject)".Trim() -eq 'כתבי טענות והליכים' }); if ($pf.Count -eq 1) { $pleadFolder = [int]$pf[0].CaseID } } catch { }
     foreach ($x in ($list | Sort-Object { if ($_.Act) { [int]$_.Act.ActID } else { 0 } })) {
       if (-not $x.Act) { continue }                                   # NOT IN LEGAL: nothing to write
